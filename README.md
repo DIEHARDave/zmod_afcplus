@@ -32,6 +32,11 @@ warning, and lane spools are lost at every reboot.
   - Spool fields (name, vendor, temperatures, `spool_id`...) are dropped when
     the color or material changes, or when the AFC panel has a different spool
     on that lane.
+  - A lane with a spool on the AFC panel gets `filament_id` from that spool's
+    Spoolman filament: its `orca_filament_id` extra field (OrcaSlicer's
+    `OF...` id, as spoolman-lane-sync uses it), so OrcaSlicer picks that exact
+    filament preset. Numbers and Bambu `GF` codes there are skipped. Spools
+    are read again from Spoolman every 10 minutes.
   - Slot reads must agree for 3 polls, because the IFS reports every slot
     empty for a few seconds after boot.
 - **Creator 5 lane map between prints**, on Zmod builds without the

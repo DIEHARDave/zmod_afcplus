@@ -31,6 +31,7 @@ LANE_DATA_SPOOL_KEYS = (
     "helix_spoolman_filament_id", "spoolman_vendor_id",
     "remaining_weight_g", "total_weight_g", "nozzle_temp", "bed_temp",
     "ff_nfc_uid", "zmod_nfc_uid",   # FF_NFC's, and zmod_nfc's before it
+    "filament_id",
 )
 # Marks entries this plugin created; zmod_afclite used its own name.
 LANE_DATA_OWNER_KEYS = ("zmod_afcplus", "zmod_afclite")
@@ -44,6 +45,11 @@ AFC_SPOOL_VARIABLE = "afc_spool_lane"
 SPOOLMAN_TIMEOUT = 30.0
 # A spool whose color could not be fetched is tried again after this long.
 SPOOLMAN_COLOR_RETRY = 60.0
+# A fetched spool is fetched again after this long, for edits in Spoolman.
+SPOOLMAN_REFRESH = 600.0
+# OrcaSlicer's filament id ("OF..."), on the Spoolman filament: the
+# lane-status-spec key, from spoolman-lane-sync.
+ORCA_FILAMENT_ID_FIELD = "orca_filament_id"
 
 
 def json_request(url, method, query=None, body=None, timeout=5):
@@ -66,6 +72,24 @@ def bare_hex(value):
     except ValueError:
         return ""
     return color if len(color) == 6 else ""
+
+
+def orca_filament_id(filament):
+    """The OrcaSlicer filament id in a Spoolman filament's extra fields, or
+    None. Spoolman stores extra values JSON-encoded. Only a string id is
+    used: a number is a Spoolman filament id, and a Bambu "GF" code needs
+    Orca's translation table, which the printer does not have."""
+    raw = ((filament or {}).get("extra") or {}).get(ORCA_FILAMENT_ID_FIELD) or ""
+    try:
+        decoded = json.loads(raw)
+        if isinstance(decoded, str):
+            raw = decoded
+    except (TypeError, ValueError):
+        pass
+    value = str(raw).strip()
+    if not value or value.isdigit() or value.upper().startswith("GF"):
+        return None
+    return value
 
 
 class ZmodSlots:
@@ -168,6 +192,8 @@ class LaneDataSync:
         self._timer = None
         # BuiltinAFC.spool_color, when spool_colors is on.
         self.spool_color = None
+        # BuiltinAFC.filament_id.
+        self.filament_id = None
         printer.register_event_handler("klippy:disconnect", self._handle_disconnect)
 
     def start(self):
@@ -210,6 +236,8 @@ class LaneDataSync:
                     # Without presence data a slot counts as loaded.
                     "loaded": bool(slot.get("hasFilament")) or not snapshot["presence_known"],
                     "spool_id": spool_id,
+                    # OrcaSlicer's preset match key, from the Spoolman filament.
+                    "filament_id": self.filament_id(spool_id) if self.filament_id and spool_id else None,
                 }
             reading = (desired, palette)
             if reading != self._reading:
@@ -313,6 +341,9 @@ class LaneDataSync:
                 value.pop(key, None)
         if spool_id is not None and "spool_id" not in value:
             value["spool_id"] = spool_id
+        if zmod.get("filament_id"):
+            # The tracker wins over an id another writer took from elsewhere.
+            value["filament_id"] = zmod["filament_id"]
         return value
 
     def _sync(self, desired, palette, slot_count):
@@ -365,9 +396,12 @@ class BuiltinAFC:
         self.spool_colors = config.getboolean("spool_colors", True)
         self.afc = None
         self._lane_status = None
-        # Spoolman color ("RRGGBB" or None) per spool ID, and when a fetch is
-        # running or last failed.
+        # Spoolman color ("RRGGBB" or None) and OrcaSlicer filament id per
+        # spool ID, when each spool was fetched, and when a fetch is running
+        # or last failed.
         self._colors = {}
+        self._filament_ids = {}
+        self._fetched = {}
         self._fetching = set()
         self._failed = {}
         self._warned = False
@@ -437,14 +471,30 @@ class BuiltinAFC:
         if callable(getattr(self.afc, "spool_color", None)):
             return bare_hex(self.afc.spool_color(zmod_slot, slot_color)) or None
         if spool_id not in self._colors:
-            self._fetch_color(spool_id)
+            self._fetch_spool(spool_id)
             return None
+        self._refresh(spool_id)
         spool_color = self._colors[spool_id]
         if spool_color and self.slots.snap(spool_color, palette) == slot_color:
             return spool_color
         return None
 
-    def _fetch_color(self, spool_id):
+    def filament_id(self, spool_id):
+        """The spool's OrcaSlicer filament id, or None; the first call for a
+        spool starts fetching it."""
+        if not spool_id:
+            return None
+        if spool_id not in self._fetched:
+            self._fetch_spool(spool_id)
+            return None
+        self._refresh(spool_id)
+        return self._filament_ids.get(spool_id)
+
+    def _refresh(self, spool_id):
+        if time.monotonic() - self._fetched.get(spool_id, 0) >= SPOOLMAN_REFRESH:
+            self._fetch_spool(spool_id)
+
+    def _fetch_spool(self, spool_id):
         now = time.monotonic()
         if spool_id in self._fetching or now - self._failed.get(spool_id, -SPOOLMAN_COLOR_RETRY) < SPOOLMAN_COLOR_RETRY:
             return
@@ -460,10 +510,12 @@ class BuiltinAFC:
                 colors = [filament.get("color_hex")]
                 colors += str(filament.get("multi_color_hexes") or "").split(",")
                 self._colors[spool_id] = next((c for c in map(bare_hex, colors) if c), None)
+                self._filament_ids[spool_id] = orca_filament_id(filament)
+                self._fetched[spool_id] = time.monotonic()
                 self._failed.pop(spool_id, None)
             except Exception as exc:
                 self._failed[spool_id] = time.monotonic()
-                LOGGER.info("Zmod AFC Plus: no color for spool %d: %s", spool_id, exc)
+                LOGGER.info("Zmod AFC Plus: spool %d not read from Spoolman: %s", spool_id, exc)
             finally:
                 self._fetching.discard(spool_id)
 
@@ -483,6 +535,8 @@ class ZmodAFCPlus:
         self.builtin = BuiltinAFC(self.printer, self.slots, moonraker_url, config)
         if self.lane_data is not None and self.builtin.spool_colors:
             self.lane_data.spool_color = self.builtin.spool_color
+        if self.lane_data is not None:
+            self.lane_data.filament_id = self.builtin.filament_id
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
 
     def _handle_ready(self):
