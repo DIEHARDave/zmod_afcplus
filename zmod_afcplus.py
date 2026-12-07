@@ -30,7 +30,8 @@ LANE_DATA_SPOOL_KEYS = (
     "spool_id", "spool_name", "name", "vendor", "vendor_name",
     "helix_spoolman_filament_id", "spoolman_vendor_id",
     "remaining_weight_g", "total_weight_g", "nozzle_temp", "bed_temp",
-    "ff_nfc_uid", "zmod_nfc_uid",   # FF_NFC's, and zmod_nfc's before it
+    "lanetag_uid", "ff_nfc_uid", "zmod_nfc_uid",   # LaneTag for Klipper's (ff_nfc_uid before
+    # its 0.12), and zmod_nfc's before it
     "filament_id",
 )
 # Marks entries this plugin created; zmod_afclite used its own name.
