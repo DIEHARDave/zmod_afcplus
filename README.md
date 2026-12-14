@@ -99,3 +99,7 @@ spool_colors: True               # lanes show the Spoolman spool's color
 ## Uninstall
 
 `DISABLE_PLUGIN name=zmod_afcplus`, then reboot.
+
+## License
+
+GNU GPLv3; see `LICENSE`.
