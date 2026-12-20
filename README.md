@@ -24,7 +24,7 @@ warning, and lane spools are lost at every reboot.
   entries are kept on Zmod's slots, which OrcaSlicer's filament sync reads:
   `lane1..lane4` on the AD5X and `T0..T3` on the Creator 5, found by their
   `lane` field. Entries are merged, never created. They are rechecked every
-  15 s, and one that another writer (HelixScreen, SpoolSync, FF_NFC) left on a
+  15 s, and one that another writer (HelixScreen, SpoolSync, LaneTag for Klipper) left on a
   different filament is corrected:
   - An exact spool color is kept while it is the same Zmod color (on the
     Creator 5, the same palette entry).
