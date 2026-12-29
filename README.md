@@ -56,7 +56,10 @@ warning, and lane spools are lost at every reboot.
   keeps only a palette index per slot: an Ocean Blue `#C6EBEB` spool is
   stored as white `#FFFFFF`, but shown and synced as `#C6EBEB`. The color
   comes from Zmod's `zmod_afc` where it keeps it (Zmod 1.7 of 2026-11-08 and
-  later), else from Spoolman.
+  later), else from Spoolman. In lane_data this only applies to records
+  HelixScreen has not signed (`"writer": "helixscreen"`, HelixScreen 1.2): it
+  sets a signed record's color to Zmod's own at every read, so there
+  OrcaSlicer gets the palette color. The AFC panel still shows the exact one.
 
 Turn the panel on with `SAVE_ZMOD_DATA AFC=1` (Zmod turns it on itself when it
 replaces zmod_afclite). With the panel off, only lane_data is synced.

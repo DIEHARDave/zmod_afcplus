@@ -40,6 +40,8 @@ LANE_DATA_SPOOL_KEYS = (
     # its 0.12), and zmod_nfc's before it
     "filament_id",
 )
+# The "writer" HelixScreen puts in the records it owns.
+HELIX_WRITER = "helixscreen"
 # Marks entries this plugin created; zmod_afclite used its own name.
 LANE_DATA_OWNER_KEYS = ("zmod_afcplus", "zmod_afclite")
 UNSET_MATERIALS = ("NONE", "N/A", "?", "")
@@ -347,7 +349,11 @@ class LaneDataSync:
             if not self._same_zmod_color(value.get("color"), zmod["color"], palette):
                 value["color"] = zmod["color"]
                 same_spool = False
-            spool_color = zmod.get("spool_color")
+            # HelixScreen 1.2 signs its records and sets their color to Zmod's
+            # own at every read. Writing the exact one there would only be
+            # undone, over and over, and makes HelixScreen drop its own saves.
+            signed = value.get("writer") == HELIX_WRITER
+            spool_color = None if signed else zmod.get("spool_color")
             if spool_color and bare_hex(value.get("color")) != spool_color:
                 value["color"] = f"#{spool_color}"
         if zmod["material"] is not None and not value.get("helix_locked_material"):
