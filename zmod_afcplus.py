@@ -24,11 +24,17 @@ LANE_DATA_RECHECK = 15.0
 # Polls Zmod's slots must read the same before they are written. Right after
 # boot the IFS reports every slot empty until its sensors are read.
 LANE_DATA_SETTLE_POLLS = 3
+# A slot empty for this long has lost its spool, as in zmod_afc (EMPTY_DELAY);
+# a shorter gap may be the IFS blinking.
+LANE_DATA_EMPTY_DELAY = 30.0
+# Set to null in the entry of a slot that lost its spool, as HelixScreen does.
+LANE_DATA_EMPTY_KEYS = ("color", "colors", "color_mode", "filament_type")
 # Fields that describe one particular spool; dropped from an entry once its
 # color, material or AFC lane spool no longer matches.
 LANE_DATA_SPOOL_KEYS = (
     "spool_id", "spool_name", "name", "vendor", "vendor_name",
     "helix_spoolman_filament_id", "spoolman_vendor_id",
+    "spoolman_filament_id", "helix_spoolman_vendor_id", "helix_filament_id_source",
     "remaining_weight_g", "total_weight_g", "nozzle_temp", "bed_temp",
     "lanetag_uid", "ff_nfc_uid", "zmod_nfc_uid",   # LaneTag for Klipper's (ff_nfc_uid before
     # its 0.12), and zmod_nfc's before it
@@ -190,6 +196,7 @@ class LaneDataSync:
         self._reading = None
         self._settled = 0
         self._slot_count = 0
+        self._empty_since = {}   # zmod slot -> when it started to read empty
         self._timer = None
         # BuiltinAFC.spool_color, when spool_colors is on.
         self.spool_color = None
@@ -227,6 +234,16 @@ class LaneDataSync:
                 material = str(slot.get("Material", "")).upper()
                 color = "#" + (bare_hex(slot.get("HEX")) or "FFFFFF")
                 spool_id = self.slots.spool_id(zmod_slot)
+                # Without presence data a slot counts as loaded.
+                loaded = bool(slot.get("hasFilament")) or not snapshot["presence_known"]
+                if loaded:
+                    self._empty_since.pop(zmod_slot, None)
+                    emptied = False
+                else:
+                    since = self._empty_since.setdefault(zmod_slot, eventtime)
+                    # A spool still on the AFC panel's lane is kept until the
+                    # panel drops it.
+                    emptied = spool_id is None and eventtime - since >= LANE_DATA_EMPTY_DELAY
                 desired[f"lane{zmod_slot}"] = {
                     "lane": str(zmod_slot - 1),
                     "color": color,
@@ -234,8 +251,8 @@ class LaneDataSync:
                     # Zmod could only store a palette entry close to it.
                     "spool_color": self.spool_color(zmod_slot, spool_id, color, palette) if self.spool_color else None,
                     "material": None if material in UNSET_MATERIALS else material,
-                    # Without presence data a slot counts as loaded.
-                    "loaded": bool(slot.get("hasFilament")) or not snapshot["presence_known"],
+                    "loaded": loaded,
+                    "emptied": emptied,
                     "spool_id": spool_id,
                     # OrcaSlicer's preset match key, from the Spoolman filament.
                     "filament_id": self.filament_id(spool_id) if self.filament_id and spool_id else None,
@@ -313,9 +330,16 @@ class LaneDataSync:
         value.pop("zmod_afclite_color", None)  # from old zmod_afclite versions
         if not zmod["loaded"]:
             # OrcaSlicer reads a lane without material as no filament. The
-            # rest stays, so a slot that only read empty for a moment keeps
-            # its spool.
+            # rest stays at first, so a slot that only read empty for a
+            # moment keeps its spool.
             value["material"] = ""
+            if zmod.get("emptied"):
+                for key in LANE_DATA_SPOOL_KEYS + LANE_DATA_EMPTY_KEYS:
+                    if value.get(key) is not None:
+                        value[key] = None
+                # A color locked to that spool must not hold the next one off.
+                value.pop("helix_locked_color", None)
+                value.pop("helix_locked_material", None)
             return value
 
         same_spool = True
@@ -347,6 +371,17 @@ class LaneDataSync:
             value["filament_id"] = zmod["filament_id"]
         return value
 
+    def _read_entry(self, key):
+        """One lane's entry as it is now, or None if it is gone."""
+        try:
+            reply = self._request("GET", {"namespace": LANE_DATA_NAMESPACE, "key": key})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            return None
+        entry = reply.get("result", {}).get("value")
+        return entry if isinstance(entry, dict) else None
+
     def _sync(self, desired, palette, slot_count):
         try:
             current = self._request("GET", {"namespace": LANE_DATA_NAMESPACE})
@@ -364,6 +399,14 @@ class LaneDataSync:
             existing = current.get(target)
             if not isinstance(existing, dict):
                 continue    # HelixScreen creates the lane's entry
+            if self._lane_value(existing, zmod, palette) == existing:
+                continue
+            # HelixScreen may have written the entry since the namespace was
+            # read (it clears a lane at about the same time), and a write
+            # replaces the whole entry: start from the entry as it is now.
+            existing = self._read_entry(target)
+            if existing is None:
+                continue
             value = self._lane_value(existing, zmod, palette)
             if value != existing:
                 self._request("POST", body={

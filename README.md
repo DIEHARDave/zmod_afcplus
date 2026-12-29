@@ -28,7 +28,11 @@ warning, and lane spools are lost at every reboot.
   different filament is corrected:
   - An exact spool color is kept while it is the same Zmod color (on the
     Creator 5, the same palette entry).
-  - An empty slot gets material `""`; its other fields stay.
+  - An empty slot gets material `""`; its other fields stay for 30 s, in case
+    the slot only blinked. After that its color and spool fields are cleared,
+    unless the AFC panel still has a spool on that lane.
+  - Each entry is read again right before it is written, so a change
+    HelixScreen made in the meantime is not overwritten.
   - Spool fields (name, vendor, temperatures, `spool_id`...) are dropped when
     the color or material changes, or when the AFC panel has a different spool
     on that lane.
